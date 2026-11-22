@@ -1,4 +1,7 @@
+import io
 import logging
+import zipfile
+from pathlib import Path
 
 from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response
@@ -50,6 +53,76 @@ def _read_upload(content: bytes, *, label: str) -> bytes:
     return content
 
 
+_OFFICE_EXT = {".xlsx", ".xlsm", ".docx", ".pptx"}
+
+
+def _is_archive_zip(file_name: str, content: bytes) -> bool:
+    """A real zip pack, not an Excel/Word file (those are zip containers too)."""
+    suffix = Path(file_name or "").suffix.lower()
+    if suffix in _OFFICE_EXT:
+        return False
+    if suffix != ".zip" and content[:4] != b"PK\x03\x04":
+        return False
+    if suffix != ".zip" and content[:4] == b"PK\x03\x04":
+        try:
+            with zipfile.ZipFile(io.BytesIO(content)) as zf:
+                names = zf.namelist()
+        except zipfile.BadZipFile:
+            return False
+        if any(name.endswith("[Content_Types].xml") for name in names):
+            return False
+    return suffix == ".zip" or content[:4] == b"PK\x03\x04"
+
+
+def _extract_zip(content: bytes) -> list[tuple[str, bytes]]:
+    """Extract readable files from a zip. Skip macOS junk and oversized entries."""
+    result = []
+    with zipfile.ZipFile(io.BytesIO(content)) as zf:
+        for info in zf.infolist():
+            name = info.filename or ""
+            if info.is_dir():
+                continue
+            if "__MACOSX" in name or Path(name).name.startswith("."):
+                continue
+            extracted = zf.read(name)
+            if not extracted or len(extracted) > MAX_UPLOAD_BYTES:
+                continue
+            result.append((Path(name).name, extracted))
+    return result
+
+
+def _maybe_unzip(file_name: str, content: bytes) -> list[tuple[str, bytes]]:
+    """Expand a zip into its files. Leave every other file as a single pair."""
+    if not _is_archive_zip(file_name, content):
+        return [(file_name, content)]
+    try:
+        files = _extract_zip(content)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"{file_name} is a zip file but could not be opened. "
+                "Please unzip it and re-upload the files directly."
+            ),
+        ) from exc
+    if not files:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"{file_name} is a zip file but contained no readable files. "
+                "Please unzip and re-upload."
+            ),
+        )
+    return files
+
+
+def _pairs_from_upload(file_name: str, raw: bytes) -> list[tuple[str, bytes]]:
+    label = file_name or "file"
+    raw = _read_upload(raw, label=label)
+    pairs = _maybe_unzip(label, raw)
+    return [(name, _read_upload(content, label=name)) for name, content in pairs]
+
+
 @router.get("/meta/types")
 def list_job_types():
     return {"job_types": [{"id": k, "label": label} for k, label in JOB_TYPES]}
@@ -84,21 +157,12 @@ async def create_job(
             period_start=period_start if parse_iso_date(period_start) else None,
             period_end=period_end if parse_iso_date(period_end) else None,
         )
+        incoming: list[tuple[str, bytes]] = []
         if bank_file is not None and bank_file.filename:
-            content = _read_upload(await bank_file.read(), label="Bank file")
-            jobs_store.attach_job_file(
-                job["id"],
-                file_name=bank_file.filename,
-                content=content,
-                kind="bank",
-            )
+            incoming.extend(_pairs_from_upload(bank_file.filename, await bank_file.read()))
         if comparative_file is not None and comparative_file.filename:
-            content = _read_upload(await comparative_file.read(), label="Comparative file")
-            jobs_store.attach_job_file(
-                job["id"],
-                file_name=comparative_file.filename,
-                content=content,
-                kind="comparative",
+            incoming.extend(
+                _pairs_from_upload(comparative_file.filename, await comparative_file.read())
             )
         extras = supporting_files or []
         if extras and not isinstance(extras, list):
@@ -106,12 +170,13 @@ async def create_job(
         for extra in extras:
             if extra is None or not extra.filename:
                 continue
-            content = _read_upload(await extra.read(), label=extra.filename)
+            incoming.extend(_pairs_from_upload(extra.filename, await extra.read()))
+        for file_name, content in incoming:
             jobs_store.attach_job_file(
                 job["id"],
-                file_name=extra.filename,
+                file_name=file_name,
                 content=content,
-                kind="supporting",
+                kind=classify_upload(file_name, content),
             )
         return jobs_store.get_job(job["id"])
     except HTTPException:
@@ -185,26 +250,33 @@ def _files_reply(
         name = item.get("file_name") or "file"
         kind = item.get("kind")
         if kind == "bank":
-            lines.append(
-                f"{name} is already the bank file on this job. I have not asked the questions again."
-            )
+            lines.append(f"{name} is already the bank file on this job - not re-processed.")
         else:
-            lines.append(f"{name} is already on this job. Nothing new to process.")
+            lines.append(f"{name} is already on this job.")
     for item in attached:
         kind = item.get("kind") or "supporting"
         name = item.get("file_name") or "file"
         if kind == "bank":
-            lines.append(f"{name} is the bank file. I will code the lines from it.")
+            lines.append(f"{name} - coding the lines from this now.")
         elif kind == "comparative":
-            lines.append(
-                f"{name} is last year's Excel. I will reuse payee columns from it on this job."
-            )
+            lines.append(f"{name} - reusing payee codes from this.")
+    supporting = [i for i in attached if (i.get("kind") or "supporting") == "supporting"]
+    if len(supporting) == 1:
+        lines.append(
+            f"Stored {supporting[0].get('file_name') or '1 document'} as a supporting document."
+        )
+    elif len(supporting) > 1:
+        count = len(supporting)
+        names = [i.get("file_name") or "?" for i in supporting]
+        if count <= 3:
+            lines.append(f"Stored {count} supporting documents: {', '.join(names)}.")
         else:
+            preview = ", ".join(names[:3])
             lines.append(
-                f"{name} is extra paper. It stays on the job; I do not read it line by line yet."
+                f"Stored {count} supporting documents ({preview} and {count - 3} more)."
             )
     if process_started:
-        lines.append("Processing the bank / last-year file now. That can take a minute.")
+        lines.append("Processing now - that can take a minute.")
     if not lines:
         return "No files were attached."
     return " ".join(lines)
@@ -229,8 +301,7 @@ async def attach_job_files(
         for item in incoming:
             if item is None or not item.filename:
                 continue
-            content = _read_upload(await item.read(), label=item.filename)
-            uploads.append((item.filename, content))
+            uploads.extend(_pairs_from_upload(item.filename, await item.read()))
         if not uploads:
             raise HTTPException(status_code=400, detail="Attach at least one file.")
         attached, skipped = _attach_uploads(job, uploads)

@@ -425,6 +425,16 @@ Real client names stay unlabelled.
 **Date:** 1 Nov 2026.
 **Status:** final for `/app` trial UI.
 
+### Decision 35 — Chat-first Claude shell
+**Decided:** Faraz and Qasim meet one thread per client, one composer, one drop.
+No New job form. Zip packs are unpacked. Supporting files are confirmed in one
+line. A first job with no comparative says so once. The engine, mappings, and
+working Excel stay as they are. Copying a template from another job stays parked.
+**Date:** 23 Nov 2026.
+**Why:** 23 Nov trial. They could not get past the form, "Failed to fetch", and a
+chat that repeated one sentence per PDF. Spec: [41-build-spec-claude-ui.md](./41-build-spec-claude-ui.md).
+**Status:** built in `/app`. Not sent to Faraz until Ali says the live URL is updated.
+
 ---
 
 ## Template for future decisions

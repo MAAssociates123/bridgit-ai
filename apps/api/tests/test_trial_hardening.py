@@ -1,4 +1,6 @@
+import io
 import unittest
+import zipfile
 
 from fastapi import FastAPI, Response
 from fastapi.responses import JSONResponse
@@ -17,12 +19,15 @@ from app.auth import (
 from app.config import settings
 from app.engine.chat import (
     BRIDGIT_IDENTITY,
+    _first_year_preface,
     _job_facts,
     answer_from_job,
     match_resolve_intent,
     portfolio_digest,
     workspace_fallback,
 )
+from app.routers.clients import infer_job_type
+from app.routers.jobs import _files_reply, _maybe_unzip
 from app.jobs_store import approve_reason, match_client_row, normalize_client_name
 
 
@@ -275,6 +280,52 @@ class WorkspaceChatTests(unittest.TestCase):
         self.assertEqual(digest[0]["files"], ["bank.csv"])
         reply = workspace_fallback("what about meridian studio ltd", jobs)
         self.assertIn("Meridian", reply)
+
+
+class UploadRevampTests(unittest.TestCase):
+    def test_clients_path_is_protected(self):
+        self.assertTrue(is_protected_path("/clients/Hit%20Hunters/chat"))
+
+    def test_zip_expands_and_excel_does_not(self):
+        blob = io.BytesIO()
+        with zipfile.ZipFile(blob, "w") as zf:
+            zf.writestr("bank.csv", "Date,Amount\n2026-01-01,10\n")
+            zf.writestr("__MACOSX/._bank.csv", "junk")
+        files = _maybe_unzip("pack.zip", blob.getvalue())
+        self.assertEqual([name for name, _ in files], ["bank.csv"])
+
+        office = io.BytesIO()
+        with zipfile.ZipFile(office, "w") as zf:
+            zf.writestr("[Content_Types].xml", "<Types/>")
+            zf.writestr("xl/workbook.xml", "<workbook/>")
+        kept = _maybe_unzip("accounts.xlsx", office.getvalue())
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(kept[0][0], "accounts.xlsx")
+
+    def test_supporting_files_are_one_line(self):
+        attached = [{"file_name": f"INV-{i}.pdf", "kind": "supporting"} for i in range(5)]
+        attached.append({"file_name": "bank.csv", "kind": "bank"})
+        reply = _files_reply(attached, [], process_started=True)
+        self.assertIn("bank.csv - coding the lines", reply)
+        self.assertIn("Stored 5 supporting documents", reply)
+        self.assertNotIn("line by line", reply)
+        self.assertEqual(reply.count("INV-"), 3)
+
+    def test_infer_job_type(self):
+        self.assertEqual(infer_job_type("complete the VAT quarter"), "vat_return")
+        self.assertEqual(infer_job_type("year-end accounts"), "company_accounts")
+        self.assertIsNone(infer_job_type("hello"))
+
+    def test_first_year_note_once(self):
+        job = {"client_name": "IP Creative", "documents": [], "chat": [{"role": "user", "text": "hi"}]}
+        note = _first_year_preface(job, [])
+        self.assertIn("IP Creative", note)
+        job["chat"].append({"role": "assistant", "text": note})
+        self.assertEqual(_first_year_preface(job, []), "")
+        self.assertEqual(_first_year_preface(job, [{"payee": "Vodafone"}]), "")
+        job["documents"] = [{"kind": "comparative", "file_name": "last.xlsx"}]
+        job["chat"] = [{"role": "user", "text": "hi"}]
+        self.assertEqual(_first_year_preface(job, []), "")
 
 
 if __name__ == "__main__":

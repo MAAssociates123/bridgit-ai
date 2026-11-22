@@ -76,4 +76,6 @@ def clear_session_cookie(response: Response) -> None:
 def is_protected_path(path: str) -> bool:
     if path == "/meta/chat":
         return True
+    if path == "/clients" or path.startswith("/clients/"):
+        return True
     return path == "/jobs" or path.startswith("/jobs/")

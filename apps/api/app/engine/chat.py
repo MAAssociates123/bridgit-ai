@@ -120,10 +120,31 @@ def handle_chat(job_id: str, message: str) -> dict:
             source = "llm" if reply else "fallback"
         job = get_job(job_id)
 
+    preface = _first_year_preface(job, mappings)
+    if preface and preface not in reply:
+        reply = preface + "\n\n" + reply
     reply = _no_em(reply)
     append_job_chat(job_id, role="assistant", text=reply, extra={"source": source})
     fresh = get_job(job_id)
     return {"reply": reply, "source": source, "job": fresh}
+
+
+def _first_year_preface(job: dict, mappings: list[dict]) -> str:
+    """Said once, on the first reply, when this client has no saved coding yet."""
+    if mappings:
+        return ""
+    docs = job.get("documents") or []
+    if any((d.get("kind") == "comparative") for d in docs):
+        return ""
+    chat = job.get("chat") or []
+    if any(turn.get("role") == "assistant" for turn in chat):
+        return ""
+    client = job.get("client_name") or "this client"
+    return (
+        f"This is the first job I have done for {client}. "
+        "I have no prior coding to draw from, so I will ask more questions than usual. "
+        "Every answer you give is saved permanently for this client, so the next job will be much faster."
+    )
 
 
 def match_resolve_intent(
@@ -589,9 +610,14 @@ def workspace_fallback(message: str, jobs: list[dict]) -> str:
     )
 
 
-def handle_workspace_chat(message: str, history: list[dict] | None = None) -> str:
+def handle_workspace_chat(
+    message: str,
+    history: list[dict] | None = None,
+    *,
+    client_name: str | None = None,
+) -> str:
     """Conversation across the desk. Does not require a job to be open."""
-    from app.jobs_store import list_jobs
+    from app.jobs_store import list_jobs, normalize_client_name
 
     text = (message or "").strip()
     if not text:
@@ -599,6 +625,13 @@ def handle_workspace_chat(message: str, history: list[dict] | None = None) -> st
     if len(text) > _MAX_MESSAGE:
         raise ChatError("Message is too long.")
     jobs = list_jobs()
+    if client_name:
+        needle = normalize_client_name(client_name).casefold()
+        jobs = [
+            job
+            for job in jobs
+            if normalize_client_name(job.get("client_name") or "").casefold() == needle
+        ]
     digest = portfolio_digest(jobs)
     if not settings.anthropic_api_key.strip():
         return _no_em(workspace_fallback(text, jobs))

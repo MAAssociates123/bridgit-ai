@@ -17,7 +17,7 @@ from app.auth import (
 )
 from app.config import settings
 from app.pipeline import STAGES
-from app.routers import health, jobs
+from app.routers import clients, health, jobs
 
 _STATIC = Path(__file__).resolve().parent / "static"
 
@@ -64,6 +64,7 @@ app.add_middleware(
 app.mount("/static", StaticFiles(directory=_STATIC), name="static")
 app.include_router(health.router)
 app.include_router(jobs.router)
+app.include_router(clients.router)
 
 
 @app.get("/")

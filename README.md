@@ -5,9 +5,6 @@ app. It is not the MA dashboard. We connect it to that dashboard only after the
 engine works.
 
 ## Track progress
-
-Open and tick boxes in **[docs/ai-accounting/17-build-plan.md](./docs/ai-accounting/17-build-plan.md)**.
-
 Full design docs live in `docs/ai-accounting/`.
 
 ## Layout
